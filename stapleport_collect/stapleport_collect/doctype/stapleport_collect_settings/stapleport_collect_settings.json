@@ -17,7 +17,7 @@
     {
       "fieldname": "configuration",
       "fieldtype": "HTML",
-      "options": "Configure the gateway in the site configuration and the server environment. See the app README."
+      "options": "Configure the gateway in the private site configuration. See the app README for setup and verification."
     }
   ],
   "actions": [],

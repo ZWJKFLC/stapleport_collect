@@ -1,0 +1,13 @@
+# Release notes
+
+## 1.1.0
+
+- Support ERPNext 16 inward Payment Requests. During submission, the gateway can create a link for the matching draft. Checkout and settlement require a submitted request in the Requested state. ERPNext 15 continues to require Initiated.
+- Allow a private site-specific gateway key in `stapleport_collect.key`. Dedicated installations can continue using `STAPLEPORT_EPAY_KEY` when the site key is absent. An explicitly blank key fails validation.
+- Test both versions, including notifications for cancelled requests, changed balances, duplicate notifications and testnet activity.
+
+Back up before upgrading and run the site migration. Keep existing merchant and gateway settings stable. Reconcile all open requests before moving a site between ERPNext major versions. A v15 Initiated request cannot be settled as a v16 Requested request without a separate review of the outstanding invoice and gateway trade.
+
+## 1.0.0
+
+Hosted checkout for full-balance USD and EUR Sales Invoices in ERPNext 15, with a testnet default and verified live accounting.

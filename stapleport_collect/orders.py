@@ -1,6 +1,7 @@
 import os
 import secrets
 
+import erpnext
 import frappe
 
 from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, amount, matches, require
@@ -8,6 +9,8 @@ from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, amount, matc
 ORDER = "Stapleport Collect Order"
 GATEWAY = "Stapleport Collect"
 ROUTE = "/api/method/stapleport_collect.api."
+V16 = erpnext.__version__.split(".")[0] == "16"
+PENDING_STATUS = "Requested" if V16 else "Initiated"
 
 
 def configured():
@@ -16,7 +19,7 @@ def configured():
     require(matches(ORIGIN, site))
     return Gateway(
         config.get("pid"),
-        os.environ.get("STAPLEPORT_EPAY_KEY"),
+        config["key"] if "key" in config else os.environ.get("STAPLEPORT_EPAY_KEY"),
         config.get("origin"),
         site + ROUTE + "notify",
         site + ROUTE + "receipt",
@@ -26,6 +29,7 @@ def configured():
 
 def terms(pr, gateway):
     require(pr.docstatus == 1 and pr.status in ("Requested", "Initiated"))
+    require(not V16 or pr.status == PENDING_STATUS)
     require(pr.payment_request_type == "Inward" and pr.reference_doctype == "Sales Invoice")
     require(pr.payment_gateway == GATEWAY and pr.payment_channel in (None, "", "Email"))
     require(not pr.is_a_subscription and not pr.make_sales_invoice and pr.payment_account)
@@ -56,6 +60,13 @@ def payment_link(reference):
     gateway = configured()
     pr = frappe.get_doc("Payment Request", reference, for_update=True)
     pr.check_permission("read")
+    if V16:
+        submission = frappe.flags.pop("stapleport_submission", None)
+        if submission is not None:
+            require(submission.name == reference and submission.doctype == "Payment Request")
+            require(submission._action == "submit" and pr.docstatus == 0)
+            submission.check_permission("submit")
+            pr = submission
     expected = terms(pr, gateway)
     token = frappe.db.get_value(ORDER, {"payment_request": pr.name}, "name", for_update=True)
     if token:
@@ -77,7 +88,7 @@ def locked(token, gateway):
 def pending(order, gateway):
     require(not order.payment_entry)
     pr = frappe.get_doc("Payment Request", order.payment_request, for_update=True)
-    require(pr.status == "Initiated")
+    require(pr.status == PENDING_STATUS)
     match(order, terms(pr, gateway))
     return pr
 

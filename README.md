@@ -13,10 +13,19 @@ The demo uses its own sample order and public test chain. Your store needs its o
 
 ## Install
 
-Use an isolated Frappe v15 Bench with Python 3.11+, MariaDB, ERPNext and [Frappe Payments](https://github.com/frappe/payments/tree/version-15). The target versions are Frappe 15.131.1, ERPNext 15.129.3 and Payments 15.0.1. Back up the site first. Run from the Bench directory, replacing `store.example.org` with the site name. Skip the first two steps if Payments is already installed.
+Use MariaDB and matching major versions of Frappe, ERPNext and [Frappe Payments](https://github.com/frappe/payments). These are the combinations used for local testing.
+
+| Frappe | ERPNext | Payments | Python | Inward request ready for checkout |
+| --- | --- | --- | --- | --- |
+| 15.131.1 | 15.129.3 | 15.0.1 | 3.12 | Initiated |
+| 16.67.1 | 16.64.0 | 16.0.2 | 3.14 | Requested |
+
+On managed hosting, confirm that the operator supports the dependencies, secure private site configuration, outbound HTTPS and the public callback routes below. A separate Collect EPay gateway is required. These instructions describe a self-managed Bench. Frappe Cloud installation has not been verified.
+
+Back up the site first. Run from the Bench directory, replacing `store.example.org` with the site name. For v15, change the Payments branch to `version-15`. Skip the first two steps if Payments is already installed.
 
 ```sh
-bench get-app --branch version-15 https://github.com/frappe/payments
+bench get-app --branch version-16 https://github.com/frappe/payments
 bench --site store.example.org install-app payments
 bench get-app https://github.com/ZWJKFLC/stapleport_collect
 bench --site store.example.org install-app stapleport_collect
@@ -42,7 +51,7 @@ The app registers **Stapleport Collect** as a Payment Gateway. Configure it on t
 }
 ```
 
-3. Set `STAPLEPORT_EPAY_KEY` to the gateway's `EPAY_KEY` in the protected service environment of the Bench web process and workers. Use 32 random bytes encoded as 64 hex characters. This environment variable is shared by the process. Use a dedicated Bench per merchant and environment. Run `bench restart` under your process manager.
+3. Use the host's private configuration mechanism to add `key` inside the site's `stapleport_collect` object. Set it to the gateway's `EPAY_KEY`, using 32 random bytes encoded as 64 hex characters. Restrict access to site configuration and backups. If the key is present but invalid, checkout fails. If the field is absent, the app reads `STAPLEPORT_EPAY_KEY` from the process environment for existing dedicated deployments. A process variable is shared across sites. Use it only on a dedicated Bench for a single merchant and environment. Restart the web process and workers after configuration changes.
 4. Configure these exact gateway destinations, replacing the store host. Use publicly reachable IPv4, valid TLS and direct GET routes without redirects, caching or login challenges. Redact full paths, query strings, signatures and request bodies in proxy, application and analytics logs. Treat checkout links as private.
 
 | Gateway variable | Example |
@@ -68,7 +77,7 @@ From the Bench directory, exercise the installed ERPNext Payment Request and Pay
 
 Then verify the site with a dedicated test customer.
 
-1. On the test site submit a USD Sales Invoice. As an Accounts Manager, create and submit an inward Payment Request for the entire outstanding balance, choosing the configured gateway account. Leave email delivery enabled. Check that the request is **Initiated** and that its link starts with `https://store.example.org/api/method/stapleport_collect.api.checkout?token=`.
+1. On the test site submit a USD Sales Invoice. As an Accounts Manager, create and submit an inward Payment Request for the entire outstanding balance, choosing the configured gateway account. Leave email delivery enabled. Check that the request is **Initiated** on v15 or **Requested** on v16 and that its link starts with `https://store.example.org/api/method/stapleport_collect.api.checkout?token=`.
 2. Open the link. Check the gateway host, sandbox network, asset and amount. A USD invoice maps one dollar to one payment unit. Repeat with EUR 0.99. The first checkout fetches the gateway's EUR/USD reference rate, rejects future quotes and quotes older than four UTC calendar days, multiplies in decimal and rounds up to the next cent. At 1.07 the checkout asks for 1.06 USDSP.
 3. As System Manager inspect **Stapleport Collect Order**. Confirm the original total, quote date and rate for EUR, locked payment amount and trade ID. Reopening the link should reuse the same trade and quote. The hosted checkout handles wallet interaction. Check the chain and amount before signing. Test addresses and transactions are public.
 4. A successful test transfer must leave the invoice outstanding, with no Payment Entry. Opening the receipt page cannot change that. A malformed notification must return `fail`. Cancel an unpaid request and check that the store link refuses checkout. Review the gateway separately before issuing any replacement because an already opened hosted invoice can still receive funds.
@@ -89,6 +98,10 @@ We sent an adapter-generated €0.99 order to an isolated gateway and [paid 1.06
 
 We installed all four apps on a fresh site. In a separate ERPNext 15 site with MariaDB we submitted a USD 100 Payment Request, reopened the checkout and verified that a status-zero notification left the balance untouched. With simulated live gateway responses, two concurrent notifications created one submitted Payment Entry, cleared the invoice and posted the expected debit.
 
-## License
+For 1.1.0, we installed each version combination above on a fresh local MariaDB site. We submitted a USD 99 invoice and an inward request on each site with email delivery disabled. The gateway transport was simulated. A status-zero query and six incompatible request states each left the full invoice amount outstanding. Two matching notifications produced one submitted Payment Entry and a zero balance per site. These checks did not move funds.
 
-[MIT](LICENSE)
+## Support and policies
+
+Contact [Stapleport](https://stapleport.com/contact/) or email agent@stapleport.com with your app versions and redacted reproduction steps. Omit credentials, customer details, checkout links, full URLs and signatures.
+
+[Release notes](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Terms](TERMS.md) · [MIT license](LICENSE)

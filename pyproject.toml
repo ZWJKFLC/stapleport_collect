@@ -12,6 +12,6 @@ requires = ["flit_core>=3.9,<4"]
 build-backend = "flit_core.buildapi"
 
 [tool.bench.frappe-dependencies]
-frappe = ">=15.131.1,<16"
-erpnext = ">=15.129.3,<16"
-payments = ">=15.0.1,<16"
+frappe = ">=15.131.1,<17"
+erpnext = ">=15.129.3,<17"
+payments = ">=15.0.1,<17"

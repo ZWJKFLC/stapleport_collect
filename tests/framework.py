@@ -10,8 +10,8 @@ from erpnext.accounts.doctype.payment_request.payment_request import PaymentRequ
 from werkzeug.wrappers import Request
 
 from stapleport_collect import api
-from stapleport_collect.gateway import Gateway
-from stapleport_collect.orders import GATEWAY, ORDER, ROUTE, configured
+from stapleport_collect.gateway import Gateway, Rejected
+from stapleport_collect.orders import GATEWAY, ORDER, ROUTE, V16, configured
 from stapleport_collect.stapleport_collect.doctype.stapleport_collect_settings.stapleport_collect_settings import (
     StapleportCollectSettings,
 )
@@ -114,8 +114,20 @@ class FrameworkTests(unittest.TestCase):
             return frappe.call(method, **request.args)
 
     def start(self):
-        self.pr.set_payment_request_url()
-        self.assertEqual(self.pr.status, "Initiated")
+        if V16:
+            self.pr._action = "submit"
+            self.pr.mute_email = 1
+            self.pr.status = "Draft"
+            self.documents["Payment Request"] = frappe._dict(
+                name=self.pr.name, docstatus=0, check_permission=Mock()
+            )
+            self.pr.before_submit()
+            self.assertNotIn("stapleport_submission", frappe.flags)
+            self.documents["Payment Request"] = self.pr
+            self.assertEqual(self.pr.status, "Requested")
+        else:
+            self.pr.set_payment_request_url()
+            self.assertEqual(self.pr.status, "Initiated")
         query = "token=" + self.order.name
         self.assertEqual(self.pr.payment_url, self.site + ROUTE + "checkout?" + query)
         self.assertEqual(self.pr.payment_url, self.pr.get_payment_url())
@@ -153,6 +165,51 @@ class FrameworkTests(unittest.TestCase):
         query = self.start()
         self.assertEqual(self.get(api.notify, query).data, b"fail")
         self.assertEqual(self.transport.call_count, 2)
+        self.pr.create_payment_entry.assert_not_called()
+
+    def test_non_pending_requests_refused(self):
+        query = self.start()
+        wrong_status = "Initiated" if V16 else "Requested"
+        for status in ["Draft", "Cancelled", "Paid", "Partially Paid", "Failed", wrong_status]:
+            with self.subTest(status=status):
+                self.pr.status = status
+                self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+                self.assertEqual(self.get(api.notify, query).data, b"fail")
+                self.pr.create_payment_entry.assert_not_called()
+
+    def test_draft_link_refused(self):
+        self.pr.docstatus = 0
+        self.pr.status = "Requested"
+        with self.assertRaises(Rejected):
+            self.pr.get_payment_url()
+        self.assertIsNone(self.order)
+
+    @unittest.skipUnless(V16, "ERPNext 16 creates links before saving the submission")
+    def test_submission_cannot_link_another_request(self):
+        self.pr._action = "submit"
+        self.documents["Stapleport Collect Settings"].on_payment_request_submission(self.pr)
+        self.documents["Payment Request"] = frappe._dict(
+            name="PR-2", docstatus=0, check_permission=Mock()
+        )
+        with self.assertRaises(Rejected):
+            self.documents["Stapleport Collect Settings"].get_payment_url(
+                reference_doctype="Payment Request", reference_docname="PR-2"
+            )
+        self.assertNotIn("stapleport_submission", frappe.flags)
+        self.assertIsNone(self.order)
+
+    def test_site_key_precedence(self):
+        site_key = secrets.token_hex(32)
+        self.config["key"] = site_key
+        self.assertEqual(configured().key, site_key)
+        self.config["key"] = ""
+        with self.assertRaises(Rejected):
+            configured()
+
+    def test_cancelled_document_refused(self):
+        query = self.start()
+        self.pr.docstatus = 2
+        self.assertEqual(self.get(api.notify, query).data, b"fail")
         self.pr.create_payment_entry.assert_not_called()
 
 
