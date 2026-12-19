@@ -108,12 +108,16 @@ class FrameworkTests(unittest.TestCase):
 
     def get(self, method, query):
         self.login("Guest")
+        frappe.local.flags.commit = False
         request = Request.from_values(path=ROUTE + method.__name__, query_string=query)
         with patch.object(frappe, "request", request):
             self.assertIn(method, frappe.guest_methods)
-            return frappe.call(method, **request.args)
+            result = frappe.call(method, **request.args)
+            self.db.commit.assert_not_called()
+            self.assertEqual(frappe.local.flags.commit, method != api.receipt and result.status_code < 400)
+            return result
 
-    def start(self):
+    def start(self, fail_first=False):
         if V16:
             self.pr._action = "submit"
             self.pr.mute_email = 1
@@ -131,14 +135,30 @@ class FrameworkTests(unittest.TestCase):
         query = "token=" + self.order.name
         self.assertEqual(self.pr.payment_url, self.site + ROUTE + "checkout?" + query)
         self.assertEqual(self.pr.payment_url, self.pr.get_payment_url())
-        for _ in range(2):
-            response = self.get(api.checkout, query)
+        quoted = query + "&quoted=1"
+        self.assertEqual(self.get(api.checkout, quoted).status_code, 503)
+        self.transport.assert_not_called()
+        response = self.get(api.checkout, query)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.location, self.site + ROUTE + "checkout?" + quoted)
+        self.assertEqual(self.transport.call_count, 1)
+        if fail_first:
+            self.db.rollback.reset_mock()
+            with patch.object(Gateway, "issue", side_effect=TimeoutError):
+                self.assertEqual(self.get(api.checkout, quoted).status_code, 503)
+            self.db.rollback.assert_called_once()
+            self.assertEqual(self.order.money, "1.06")
+        for request in [quoted, query]:
+            response = self.get(api.checkout, request)
             self.assertEqual(response.status_code, 303)
             self.assertEqual(response.location, self.url)
         self.assertEqual(self.transport.call_count, 2)
         gateway = configured()
         fields = dict(gateway.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
         return urlencode(dict(fields, sign_type="MD5", sign=gateway.sign(fields)))
+
+    def test_issue_timeout_reuses_locked_quote(self):
+        self.start(fail_first=True)
 
     def test_verified_payment_and_replay(self):
         query = self.start()

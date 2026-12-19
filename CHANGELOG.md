@@ -1,5 +1,10 @@
 # Release notes
 
+## 1.1.1
+
+- Let Frappe finish each successful checkout and notification transaction at the end of the request. The initial checkout redirects once within the same site to persist the quote before contacting the gateway to create a trade.
+- Recheck the invoice and request under lock on the second request. A gateway timeout leaves the original quote available for a retry.
+
 ## 1.1.0
 
 - Support ERPNext 16 inward Payment Requests. During submission, the gateway can create a link for the matching draft. Checkout and settlement require a submitted request in the Requested state. ERPNext 15 continues to require Initiated.

@@ -93,20 +93,18 @@ def pending(order, gateway):
     return pr
 
 
-def checkout_url(token):
+def checkout_url(token, quoted=False):
     gateway = configured()
     order = locked(token, gateway)
     pending(order, gateway)
     if not order.money:
+        require(not quoted)
         quote = gateway.quote(order.currency, order.total)
         order.db_set(dict(money=quote.money, rate=quote.rate, rate_date=quote.day))
-        frappe.db.commit()
-        order = locked(token, gateway)
-        pending(order, gateway)
+        return frappe.conf.host_name + ROUTE + "checkout?token=" + token + "&quoted=1"
     if not order.trade_no:
         trade, url = gateway.issue(order.name, order.money)
         order.db_set(dict(trade_no=trade, checkout_url=url))
-    frappe.db.commit()
     return order.checkout_url
 
 
@@ -122,4 +120,3 @@ def settle(raw):
         require(entry.paid_to_account_currency == order.currency and amount(entry.received_amount) == order.total)
         require(frappe.db.get_value("Payment Request", pr.name, "status", for_update=True) == "Paid")
         order.db_set("payment_entry", entry.name)
-    frappe.db.commit()

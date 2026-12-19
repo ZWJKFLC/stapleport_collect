@@ -14,12 +14,14 @@ def reply(text, status=200):
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET"])
-def checkout(token=None):
+def checkout(token=None, quoted=None):
     try:
         require(frappe.request.path == ROUTE + "checkout")
         require(frappe.request.args.getlist("token") == [token])
+        require(frappe.request.args.getlist("quoted") in ([], ["1"]))
         response = reply("", 303)
-        response.headers["Location"] = checkout_url(token)
+        response.headers["Location"] = checkout_url(token, quoted=quoted is not None)
+        frappe.local.flags.commit = True
         return response
     except Exception:
         frappe.db.rollback()
@@ -31,6 +33,7 @@ def notify(**kwargs):
     try:
         require(frappe.request.path == ROUTE + "notify")
         settle(frappe.request.query_string)
+        frappe.local.flags.commit = True
     except Exception as error:
         frappe.db.rollback()
         return reply("fail", 400 if isinstance(error, ValueError) else 503)
