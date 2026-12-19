@@ -1,0 +1,48 @@
+name: CI
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff==0.14.10
+      - run: ruff check .
+
+  tests:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.12"
+            frappe: c8cb10b3f5b5a557302a832a7a104363bd3db58c
+            erpnext: cd8b39d3787f17594137fa5a09a24ccd09989d6a
+            payments: 5e4913f9793bd00928c1a1a962a7b3fd22f5003f
+          - python: "3.14"
+            frappe: ecba56a120e6b251d74146d4f7727887222973db
+            erpnext: d22758970c61af330a666f1e2720eb8ed78750c4
+            payments: b51f7a9887e1182d114598f0b8ab3ff06150ca0e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -B -m unittest discover -s tests -v
+      - run: sudo apt-get update && sudo apt-get install -y libmariadb-dev pkg-config
+      - run: >-
+          python -m pip install .
+          https://github.com/frappe/frappe/archive/${{ matrix.frappe }}.tar.gz
+          https://github.com/frappe/erpnext/archive/${{ matrix.erpnext }}.tar.gz
+          https://github.com/frappe/payments/archive/${{ matrix.payments }}.tar.gz
+      - run: python -B tests/framework.py -v
