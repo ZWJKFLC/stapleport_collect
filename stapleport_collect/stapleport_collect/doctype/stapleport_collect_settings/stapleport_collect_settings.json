@@ -1,0 +1,30 @@
+{
+  "doctype": "DocType",
+  "name": "Stapleport Collect Settings",
+  "module": "Stapleport Collect",
+  "engine": "InnoDB",
+  "creation": "2026-12-19 00:00:00",
+  "modified": "2026-12-19 00:00:00",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    }
+  ],
+  "fields": [
+    {
+      "fieldname": "configuration",
+      "fieldtype": "HTML",
+      "options": "Configure the gateway in the site configuration and the server environment. See the app README."
+    }
+  ],
+  "actions": [],
+  "links": [],
+  "states": [],
+  "issingle": 1,
+  "field_order": [
+    "configuration"
+  ]
+}

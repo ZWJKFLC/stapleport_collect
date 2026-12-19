@@ -1,0 +1,42 @@
+import frappe
+from werkzeug.wrappers import Response
+
+from stapleport_collect.gateway import require
+from stapleport_collect.orders import ROUTE, checkout_url, settle
+
+
+def reply(text, status=200):
+    return Response(text, status=status, mimetype="text/plain", headers={
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def checkout(token=None):
+    try:
+        require(frappe.request.path == ROUTE + "checkout")
+        require(frappe.request.args.getlist("token") == [token])
+        response = reply("", 303)
+        response.headers["Location"] = checkout_url(token)
+        return response
+    except Exception:
+        frappe.db.rollback()
+        return reply("Checkout unavailable. If funds moved, contact the merchant before retrying.", 503)
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def notify(**kwargs):
+    try:
+        require(frappe.request.path == ROUTE + "notify")
+        settle(frappe.request.query_string)
+    except Exception as error:
+        frappe.db.rollback()
+        return reply("fail", 400 if isinstance(error, ValueError) else 503)
+    return reply("success")
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def receipt(**kwargs):
+    return reply("Return to your invoice to check its balance. This page cannot confirm payment.")

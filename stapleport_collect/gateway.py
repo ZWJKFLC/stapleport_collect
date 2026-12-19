@@ -1,0 +1,144 @@
+import hashlib
+import hmac
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from decimal import ROUND_CEILING, Decimal
+from http.client import HTTPSConnection
+from urllib.parse import parse_qsl, urlencode
+
+ORIGIN = r"https://[a-z0-9.-]+\.[a-z]{2,}"
+IDENTIFIER = r"[0-9a-f]{32}"
+TITLE = "ERPNext invoice"
+CENT = Decimal("0.01")
+
+
+class Rejected(ValueError):
+    pass
+
+
+def require(condition):
+    if not condition:
+        raise Rejected("Collect verification failed")
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def amount(value):
+    number = Decimal(str(value))
+    require(number.is_finite() and 0 < number < 10**12 and number == number.quantize(CENT))
+    return format(number, ".2f")
+
+
+@dataclass(frozen=True)
+class Quote:
+    money: str
+    rate: str
+    day: str
+
+
+@dataclass(frozen=True)
+class Gateway:
+    pid: str
+    key: str = field(repr=False)
+    origin: str
+    notify: str
+    back: str
+    network: str = "sp-testnet"
+
+    def __post_init__(self):
+        require(self.network in ("sp-testnet", "bsc"))
+        require(matches(r"[1-9][0-9]{0,11}", self.pid) and matches(r"[!-~]{32,128}", self.key))
+        require(matches(ORIGIN, self.origin) and self.notify != self.back)
+        for url in (self.notify, self.back):
+            require(matches(ORIGIN + r"/[a-zA-Z0-9_./-]+", url))
+
+    @property
+    def asset(self):
+        return "usdt" if self.network == "bsc" else "usdsp"
+
+    def sign(self, fields):
+        message = "&".join(
+            f"{k}={fields[k]}" for k in sorted(fields)
+            if k not in ("sign", "sign_type") and fields[k] != ""
+        )
+        return hashlib.md5((message + self.key).encode("utf-8")).hexdigest()
+
+    def connection(self, timeout):
+        return HTTPSConnection(self.origin.removeprefix("https://"), timeout=timeout)
+
+    def request(self, path, fields=None):
+        connection = self.connection(20 if path == "/mapi.php" else 5)
+        try:
+            if fields is None:
+                connection.request("GET", path)
+            else:
+                body = urlencode(dict(fields, sign_type="MD5", sign=self.sign(fields)))
+                connection.request("POST", path, body, {"Content-Type": "application/x-www-form-urlencoded"})
+            response = connection.getresponse()
+            require(response.status == 200)
+            raw = response.read(16385)
+            require(len(raw) <= 16384)
+            data = json.loads(raw, object_pairs_hook=unique)
+            require(isinstance(data, dict))
+            if fields is not None:
+                require(type(data.get("code")) is int and data["code"] == 1)
+            return data
+        finally:
+            connection.close()
+
+    def quote(self, currency, total):
+        original = amount(total)
+        if currency == "USD":
+            return Quote(original, "1", "")
+        require(currency == "EUR")
+        fx = self.request("/fx/eur")
+        require(fx.get("currency") == "EUR" and matches(r"[0-9]{1,2}\.[0-9]{1,8}", fx.get("usd")))
+        require(matches(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", fx.get("date")))
+        age = datetime.now(timezone.utc).date() - date.fromisoformat(fx["date"])
+        rate = Decimal(fx["usd"])
+        require(0 <= age.days <= 4 and rate > 0)
+        price = (Decimal(original) * rate).quantize(CENT, rounding=ROUND_CEILING)
+        return Quote(amount(price), fx["usd"], fx["date"])
+
+    def terms(self, order, money):
+        require(matches(IDENTIFIER, order) and amount(money) == money)
+        return dict(pid=self.pid, type=self.asset, out_trade_no=order, name=TITLE, money=money)
+
+    def issue(self, order, money):
+        fields = self.terms(order, money)
+        fields.update(notify_url=self.notify, return_url=self.back, clientip="127.0.0.1")
+        data = self.request("/mapi.php", fields)
+        require(matches(IDENTIFIER, data.get("trade_no")))
+        require(matches(re.escape(self.origin) + "/pay/" + IDENTIFIER, data.get("payurl")))
+        return data["trade_no"], data["payurl"]
+
+    def authenticate(self, raw):
+        require(self.network == "bsc" and 0 < len(raw) <= 2048)
+        pairs = parse_qsl(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
+                          errors="strict", max_num_fields=9)
+        fields = unique(pairs)
+        require(set(fields) == set("pid type out_trade_no trade_no name money trade_status sign_type sign".split()))
+        require(fields["sign_type"] == "MD5" and matches(IDENTIFIER, fields["sign"]))
+        require(all(not re.search(r"[&\x00-\x1f\x7f]", value) for value in fields.values()))
+        require(hmac.compare_digest(fields["sign"], self.sign(fields)))
+        require(fields["trade_status"] == "TRADE_SUCCESS" and matches(IDENTIFIER, fields["trade_no"]))
+        require(matches(IDENTIFIER, fields["out_trade_no"]))
+        return fields
+
+    def verify(self, fields, order, trade, money):
+        require(self.network == "bsc" and matches(IDENTIFIER, trade))
+        expected = dict(self.terms(order, money), trade_no=trade)
+        require(all(fields[k] == v for k, v in expected.items()))
+        result = self.request("/api.php", dict(act="order", pid=self.pid, trade_no=trade, out_trade_no=order))
+        expected.update(pid=int(self.pid), network="bsc", currency="USDT", status=1, collect_status="paid")
+        require(all(type(result.get(k)) is type(v) and result[k] == v for k, v in expected.items()))

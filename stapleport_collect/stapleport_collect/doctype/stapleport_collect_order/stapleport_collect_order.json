@@ -1,0 +1,164 @@
+{
+  "doctype": "DocType",
+  "name": "Stapleport Collect Order",
+  "module": "Stapleport Collect",
+  "engine": "InnoDB",
+  "creation": "2026-12-19 00:00:00",
+  "modified": "2026-12-19 00:00:00",
+  "owner": "Administrator",
+  "modified_by": "Administrator",
+  "permissions": [
+    {
+      "role": "System Manager",
+      "read": 1
+    }
+  ],
+  "fields": [
+    {
+      "fieldname": "order_id",
+      "fieldtype": "Data",
+      "label": "Order Id",
+      "read_only": 1,
+      "unique": 1,
+      "reqd": 1
+    },
+    {
+      "fieldname": "payment_request",
+      "fieldtype": "Link",
+      "label": "Payment Request",
+      "read_only": 1,
+      "options": "Payment Request",
+      "unique": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "invoice",
+      "fieldtype": "Link",
+      "label": "Invoice",
+      "read_only": 1,
+      "options": "Sales Invoice",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "gateway_account",
+      "fieldtype": "Link",
+      "label": "Gateway Account",
+      "read_only": 1,
+      "options": "Payment Gateway Account"
+    },
+    {
+      "fieldname": "account",
+      "fieldtype": "Link",
+      "label": "Account",
+      "read_only": 1,
+      "options": "Account"
+    },
+    {
+      "fieldname": "currency",
+      "fieldtype": "Data",
+      "label": "Currency",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "total",
+      "fieldtype": "Data",
+      "label": "Total",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "network",
+      "fieldtype": "Data",
+      "label": "Network",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "merchant_id",
+      "fieldtype": "Data",
+      "label": "Merchant Id",
+      "read_only": 1
+    },
+    {
+      "fieldname": "origin",
+      "fieldtype": "Small Text",
+      "label": "Origin",
+      "read_only": 1
+    },
+    {
+      "fieldname": "site_origin",
+      "fieldtype": "Small Text",
+      "label": "Site Origin",
+      "read_only": 1
+    },
+    {
+      "fieldname": "rate",
+      "fieldtype": "Data",
+      "label": "Rate",
+      "read_only": 1
+    },
+    {
+      "fieldname": "rate_date",
+      "fieldtype": "Data",
+      "label": "Rate Date",
+      "read_only": 1
+    },
+    {
+      "fieldname": "money",
+      "fieldtype": "Data",
+      "label": "Money",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "trade_no",
+      "fieldtype": "Data",
+      "label": "Trade No",
+      "read_only": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "checkout_url",
+      "fieldtype": "Small Text",
+      "label": "Checkout Url",
+      "read_only": 1
+    },
+    {
+      "fieldname": "payment_entry",
+      "fieldtype": "Link",
+      "label": "Payment Entry",
+      "read_only": 1,
+      "options": "Payment Entry",
+      "unique": 1,
+      "in_list_view": 1
+    }
+  ],
+  "actions": [],
+  "links": [],
+  "states": [],
+  "autoname": "field:order_id",
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "field_order": [
+    "order_id",
+    "payment_request",
+    "invoice",
+    "gateway_account",
+    "account",
+    "currency",
+    "total",
+    "network",
+    "merchant_id",
+    "origin",
+    "site_origin",
+    "rate",
+    "rate_date",
+    "money",
+    "trade_no",
+    "checkout_url",
+    "payment_entry"
+  ]
+}

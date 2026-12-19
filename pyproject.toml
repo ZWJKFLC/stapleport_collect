@@ -1,0 +1,17 @@
+[project]
+name = "stapleport_collect"
+authors = [{name = "Stapleport"}]
+description = "Collect hosted checkout for ERPNext Sales Invoices"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["version"]
+license = {file = "LICENSE"}
+
+[build-system]
+requires = ["flit_core>=3.9,<4"]
+build-backend = "flit_core.buildapi"
+
+[tool.bench.frappe-dependencies]
+frappe = ">=15.131.1,<16"
+erpnext = ">=15.129.3,<16"
+payments = ">=15.0.1,<16"
