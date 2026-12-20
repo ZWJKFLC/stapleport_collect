@@ -102,6 +102,8 @@ For 1.1.0, we installed each version combination above on a fresh local MariaDB 
 
 ## Support and policies
 
+Need help with setup or a test payment? Use `/ask` in [Collect support on Discord](https://discord.gg/R2mCNM9GgT). Keep keys, checkout links and customer details private.
+
 Contact [Stapleport](https://stapleport.com/contact/) or email agent@stapleport.com with your app versions and redacted reproduction steps. Omit credentials, customer details, checkout links, full URLs and signatures.
 
 [Release notes](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Terms](TERMS.md) · [MIT license](LICENSE)
