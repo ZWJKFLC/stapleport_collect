@@ -37,7 +37,7 @@ The app registers **Stapleport Collect** as a Payment Gateway. Configure it on t
 
 ## Configure a test site
 
-1. Run Collect EPay 0.1.0 with the [interactive gateway](https://github.com/ZWJKFLC/collect-checkout/tree/main/checkout). Use the gateway's test network, a new merchant ID, a random shared secret, an isolated database and a test treasury. Enable the hosted payment pages, `POST /mapi.php`, `POST /api.php` and `GET /fx/eur`.
+1. Run the current Collect EPay release with the [interactive gateway](https://github.com/ZWJKFLC/collect-checkout/tree/main/checkout). Use the gateway's test network, a new merchant ID, a random shared secret, an isolated database and a test treasury. Enable the hosted payment pages, `POST /mapi.php`, `POST /api.php` and `GET /fx/eur`.
 2. Merge these settings into `sites/store.example.org/site_config.json`. Use canonical, lower-case HTTPS origins on port 443 without trailing slashes. Match the gateway's `EPAY_ORIGIN`, `EPAY_PID` and `EPAY_NETWORK`.
 
 ```json
@@ -52,14 +52,25 @@ The app registers **Stapleport Collect** as a Payment Gateway. Configure it on t
 ```
 
 3. Use the host's private configuration mechanism to add `key` inside the site's `stapleport_collect` object. Set it to the gateway's `EPAY_KEY`, using 32 random bytes encoded as 64 hex characters. Restrict access to site configuration and backups. If the key is present but invalid, checkout fails. If the field is absent, the app reads `STAPLEPORT_EPAY_KEY` from the process environment for existing dedicated deployments. A process variable is shared across sites. Use it only on a dedicated Bench for a single merchant and environment. Restart the web process and workers after configuration changes.
-4. Configure these exact gateway destinations, replacing the store host. Use publicly reachable IPv4, valid TLS and direct GET routes without redirects, caching or login challenges. Redact full paths, query strings, signatures and request bodies in proxy, application and analytics logs. Treat checkout links as private.
+4. Configure these gateway destinations, replacing the store host. Use publicly reachable IPv4, valid TLS and direct routes without redirects, caching or login challenges. Allow GET for notifications and returns, and POST for checkout validation. Redact full paths, query strings, signatures and request bodies in proxy, application and analytics logs. Treat checkout links as private.
 
 | Gateway variable | Example |
 | --- | --- |
 | `EPAY_NOTIFY_URL` | `https://store.example.org/api/method/stapleport_collect.api.notify` |
 | `EPAY_RETURN_URL` | `https://store.example.org/api/method/stapleport_collect.api.receipt` |
+| `EPAY_CHECKOUT_URL` | `https://store.example.org/api/method/stapleport_collect.api.preflight` |
 
 5. In Desk create a **Payment Gateway Account** for **Stapleport Collect**, choosing the company and a dedicated clearing account. Use Email and include `<a href="{{ payment_url }}">Pay invoice</a>` in the payment message. Configure an outgoing email account. Invoice, receivable account, Payment Request and clearing account must share one currency, USD or EUR. Use a separate account per currency.
+
+## Upgrade and protect open requests
+
+Back up the site, install the app update and run `bench --site store.example.org migrate` before reopening checkout. The migration adds a per-order credential tag. Existing trades remain linked to their original merchant, gateway, network and site. New trades also bind to the key that created them.
+
+Upgrade the interactive gateway and set `EPAY_CHECKOUT_URL` as shown above. A signed POST lets the gateway recheck the request, invoice balance and payment method before offering payment. The endpoint returns plain text `payable` or `blocked` and cannot create a Payment Entry. A gateway without this feature can still process the original protocol, but an already opened gateway link can remain usable after cancellation. Test cancellation on the hosted page before going live. Previously copied addresses can still receive transfers.
+
+Clear outstanding payments before changing merchant credentials. If an old BSC trade still needs reconciliation, keep its original gateway, database, notification route and key available. In the site's private configuration, add a top-level `stapleport_collect_previous` array with up to eight old profiles. Each profile must contain the original `origin`, `pid`, `network` (`bsc`) and an explicit `key`. Keep the same site origin. Use only trusted credentials. Never retain a compromised key.
+
+These profiles are for notifications only. They cannot open checkout or authorize a new payment. The app verifies the signature and queries the matching original gateway before applying a payment. Keep the original ERPNext account and request intact until reconciliation finishes. Remove the retired profile once callbacks have cleared and restart workers after every configuration change. If the gateway or key has been lost, reconcile manually before issuing a replacement.
 
 ## Verify
 
@@ -80,7 +91,7 @@ Then verify the site with a dedicated test customer.
 1. On the test site submit a USD Sales Invoice. As an Accounts Manager, create and submit an inward Payment Request for the entire outstanding balance, choosing the configured gateway account. Leave email delivery enabled. Check that the request is **Initiated** on v15 or **Requested** on v16 and that its link starts with `https://store.example.org/api/method/stapleport_collect.api.checkout?token=`.
 2. Open the link. Check the gateway host, sandbox network, asset and amount. A USD invoice maps one dollar to one payment unit. Repeat with EUR 0.99. Follow the first same-site redirect to finish checkout. The first checkout fetches the gateway's EUR/USD reference rate, rejects future quotes and quotes older than four UTC calendar days, multiplies in decimal and rounds up to the next cent. At 1.07 the checkout asks for 1.06 USDSP.
 3. As System Manager inspect **Stapleport Collect Order**. Confirm the original total, quote date and rate for EUR, locked payment amount and trade ID. Reopening the link should reuse the same trade and quote. The hosted checkout handles wallet interaction. Check the chain and amount before signing. Test addresses and transactions are public.
-4. A successful test transfer must leave the invoice outstanding, with no Payment Entry. Opening the receipt page cannot change that. A malformed notification must return `fail`. Cancel an unpaid request and check that the store link refuses checkout. Review the gateway separately before issuing any replacement because an already opened hosted invoice can still receive funds.
+4. A successful test transfer must leave the invoice outstanding, with no Payment Entry. Opening the receipt page cannot change that. A malformed notification must return `fail`. Open a second checkout without paying, cancel its Payment Request, then confirm that both the email link and the refreshed hosted page refuse payment. Check the gateway and chain for transfers before issuing any replacement.
 
 ## Live accounting and limits
 

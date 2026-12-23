@@ -36,7 +36,7 @@ class FrameworkTests(unittest.TestCase):
             create_payment_entry=Mock(side_effect=self.entry),
         )
         self.invoice = frappe._dict(
-            docstatus=1, company="Test", customer="Alice", currency="EUR", party_account_currency="EUR",
+            name="SI-1", docstatus=1, company="Test", customer="Alice", currency="EUR", party_account_currency="EUR",
             outstanding_amount=0.99, is_pos=0, is_return=0,
         )
         self.documents = {
@@ -48,6 +48,7 @@ class FrameworkTests(unittest.TestCase):
                 company="Test", name="GA-1", currency="EUR", payment_gateway=GATEWAY, payment_account="Cash",
             ),
         }
+        self.original_gateway = None
         self.order = None
         frappe.local.session = frappe._dict(user="Administrator")
         frappe.local.form_dict = frappe._dict()
@@ -61,7 +62,9 @@ class FrameworkTests(unittest.TestCase):
         self.trade = "b" * 32
         self.url = self.config["origin"] + "/pay/" + "c" * 32
         self.status = 1
-        self.transport = self.enterContext(patch.object(Gateway, "request", side_effect=self.send))
+        self.transport = self.enterContext(patch.object(
+            Gateway, "request", autospec=True, side_effect=lambda _, *args: self.send(*args),
+        ))
 
     def value(self, doctype, *args, **kwargs):
         if doctype == "Sales Invoice":
@@ -103,7 +106,7 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(fields["money"], "1.06")
             return dict(code=1, trade_no=self.trade, payurl=self.url)
         self.assertEqual(path, "/api.php")
-        return dict(configured().terms(self.order.name, "1.06"), pid=403, trade_no=self.trade,
+        return dict(self.original_gateway.terms(self.order.name, "1.06"), pid=403, trade_no=self.trade,
                     status=self.status, network="bsc", currency="USDT", collect_status="paid")
 
     def get(self, method, query):
@@ -154,8 +157,145 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(response.location, self.url)
         self.assertEqual(self.transport.call_count, 2)
         gateway = configured()
+        self.original_gateway = gateway
         fields = dict(gateway.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
         return urlencode(dict(fields, sign_type="MD5", sign=gateway.sign(fields)))
+
+    def signed_check(self, **changes):
+        gateway = self.original_gateway
+        fields = dict(gateway.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="CHECKOUT")
+        del fields["name"]
+        fields.update(changes)
+        return urlencode(dict(fields, sign_type="MD5", sign=gateway.sign(fields)))
+
+    def check(self, raw, marker="1", query="", content_type="application/x-www-form-urlencoded"):
+        self.login("Guest")
+        frappe.local.flags.commit = False
+        request = Request.from_values(path=ROUTE + "preflight", query_string=query, method="POST",
+                                      data=raw, content_type=content_type, headers={"X-Collect-Checkout": marker})
+        request.get_data(as_text=True)
+        with patch.object(frappe, "request", request):
+            self.assertIn(api.preflight, frappe.guest_methods)
+            result = frappe.call(api.preflight, **request.form)
+            self.assertEqual(result.headers["Cache-Control"], "no-store")
+            self.assertFalse(frappe.local.flags.commit)
+            self.db.commit.assert_not_called()
+            return result
+
+    def test_checkout_checks_are_read_only_and_cannot_settle(self):
+        notification = self.start()
+        check = self.signed_check()
+        self.assertEqual(self.check(check).data, b"payable")
+        self.assertEqual(self.check(notification).status_code, 400)
+        self.assertEqual(self.get(api.notify, check).data, b"fail")
+        for invalid in [check + "&pid=403", check.replace("1.06", "1.07"), self.signed_check(type="usdsp"),
+                        self.signed_check(pid="501"), self.signed_check(trade_status="TRADE_SUCCESS")]:
+            self.assertEqual(self.check(invalid).status_code, 400)
+        self.assertEqual(self.check(check, marker="0").status_code, 400)
+        self.assertEqual(self.check(check, query="pid=403").status_code, 400)
+        self.assertEqual(self.check(check, content_type="text/plain").status_code, 400)
+        self.assertEqual(self.check(self.signed_check(trade_no="d" * 32)).data, b"blocked")
+        self.assertEqual(self.check(self.signed_check(money="1.07")).data, b"blocked")
+        self.assertEqual(self.transport.call_count, 2)
+        self.pr.create_payment_entry.assert_not_called()
+        self.assertEqual(self.get(api.notify, notification).data, b"success")
+        self.assertEqual(self.check(check).data, b"blocked")
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_testnet_preflight_isolated(self):
+        self.config["network"] = "sp-testnet"
+        query = self.start()
+        self.assertEqual(self.check(self.signed_check()).data, b"payable")
+        self.assertEqual(self.check(self.signed_check(type="usdt")).status_code, 400)
+        self.assertEqual(self.get(api.notify, query).data, b"fail")
+        self.config["network"] = "bsc"
+        live = configured()
+        fields = dict(live.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
+        cross_network = urlencode(dict(fields, sign_type="MD5", sign=live.sign(fields)))
+        self.assertEqual(self.get(api.notify, cross_network).data, b"fail")
+        self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+        self.assertEqual(self.transport.call_count, 2)
+        self.pr.create_payment_entry.assert_not_called()
+
+    def test_stale_hosted_page_and_other_channels_are_blocked(self):
+        query = self.start()
+        check = self.signed_check()
+        for doc, field, value in [
+            (self.pr, "status", "Cancelled"), (self.pr, "grand_total", 1.01), (self.pr, "currency", "USD"),
+            (self.pr, "payment_gateway", "Other"), (self.pr, "payment_channel", "Phone"),
+            (self.invoice, "outstanding_amount", 0.50), (self.invoice, "docstatus", 2),
+            (self.documents["Payment Gateway Account"], "payment_account", "Other"),
+        ]:
+            replacement = patch.dict(doc, {field: value}) if isinstance(doc, dict) else patch.object(doc, field, value)
+            with self.subTest(field=field), replacement:
+                self.assertEqual(self.check(check).data, b"blocked")
+                self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+                self.assertEqual(self.get(api.notify, query).data, b"fail")
+        self.pr.create_payment_entry.assert_not_called()
+        self.assertEqual(self.check(check).data, b"payable")
+
+    def test_historical_gateway_only_settles_original_trade(self):
+        query = self.start()
+        check = self.signed_check()
+        gateway = self.original_gateway
+        profile = dict(self.config, key=gateway.key)
+        self.config.update(key=secrets.token_hex(32), pid="404", origin="https://next.example.org")
+        self.assertEqual(self.get(api.notify, query).data, b"fail")
+        frappe.conf.stapleport_collect_previous = [dict(profile, origin=self.config["origin"])]
+        self.assertEqual(self.get(api.notify, query).data, b"fail")
+        frappe.conf.stapleport_collect_previous = [profile]
+        self.assertEqual(self.check(check).status_code, 400)
+        self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+        self.assertEqual(self.transport.call_count, 2)
+        self.status = 0
+        self.assertEqual(self.get(api.notify, query).data, b"fail")
+        self.pr.create_payment_entry.assert_not_called()
+        self.status = 1
+        for _ in range(2):
+            self.assertEqual(self.get(api.notify, query).data, b"success")
+            self.assertEqual(self.transport.call_args.args[0], gateway)
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_previous_key_cannot_authorize_a_new_trade(self):
+        query = self.start()
+        previous = dict(self.config, key=secrets.token_hex(32))
+        frappe.conf.stapleport_collect_previous = [previous]
+        old = configured(previous)
+        fields = dict(old.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
+        invalid = urlencode(dict(fields, sign_type="MD5", sign=old.sign(fields)))
+        self.assertEqual(self.get(api.notify, invalid).data, b"fail")
+        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.get(api.notify, query).data, b"success")
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_legacy_order_settles_after_key_rotation(self):
+        query = self.start()
+        self.order.pop("credential_tag")
+        self.config.update(key=secrets.token_hex(32))
+        frappe.conf.stapleport_collect_previous = [dict(self.config, key=self.original_gateway.key)]
+        self.assertEqual(self.get(api.notify, query).data, b"success")
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_inactive_gateway_only_reconciles_previous_orders(self):
+        query = self.start()
+        previous = dict(self.config, key=self.original_gateway.key)
+        self.config.clear()
+        frappe.conf.stapleport_collect_previous = [previous]
+        self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+        self.assertEqual(self.check(self.signed_check()).data, b"fail")
+        self.assertEqual(self.get(api.notify, query).data, b"success")
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_credential_tag_protects_issued_trade(self):
+        query = self.start()
+        gateway = self.original_gateway
+        self.assertEqual(self.order.credential_tag, gateway.credential_tag(self.order.name))
+        self.assertNotIn(gateway.key, str(self.order))
+        self.config.update(key=secrets.token_hex(32))
+        self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
+        frappe.conf.stapleport_collect_previous = [dict(self.config, key=gateway.key)]
+        self.assertEqual(self.get(api.notify, query).data, b"success")
+        self.pr.create_payment_entry.assert_called_once()
 
     def test_issue_timeout_reuses_locked_quote(self):
         self.start(fail_first=True)

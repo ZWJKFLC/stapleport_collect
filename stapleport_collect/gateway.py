@@ -73,6 +73,10 @@ class Gateway:
         )
         return hashlib.md5((message + self.key).encode("utf-8")).hexdigest()
 
+    def credential_tag(self, order):
+        require(matches(IDENTIFIER, order))
+        return hmac.digest(self.key.encode(), ("erpnext-collect:" + order).encode(), "sha256").hex()
+
     def connection(self, timeout):
         return HTTPSConnection(self.origin.removeprefix("https://"), timeout=timeout)
 
@@ -122,16 +126,19 @@ class Gateway:
         require(matches(re.escape(self.origin) + "/pay/" + IDENTIFIER, data.get("payurl")))
         return data["trade_no"], data["payurl"]
 
-    def authenticate(self, raw):
-        require(self.network == "bsc" and 0 < len(raw) <= 2048)
+    def authenticate(self, raw, *, checkout=False):
+        require((checkout or self.network == "bsc") and 0 < len(raw) <= 2048)
         pairs = parse_qsl(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True,
                           errors="strict", max_num_fields=9)
         fields = unique(pairs)
-        require(set(fields) == set("pid type out_trade_no trade_no name money trade_status sign_type sign".split()))
+        keys = set("pid type out_trade_no trade_no money trade_status sign_type sign".split())
+        require(set(fields) == (keys if checkout else keys | {"name"}))
         require(fields["sign_type"] == "MD5" and matches(IDENTIFIER, fields["sign"]))
         require(all(not re.search(r"[&\x00-\x1f\x7f]", value) for value in fields.values()))
         require(hmac.compare_digest(fields["sign"], self.sign(fields)))
-        require(fields["trade_status"] == "TRADE_SUCCESS" and matches(IDENTIFIER, fields["trade_no"]))
+        require(fields["pid"] == self.pid and fields["type"] == self.asset)
+        require(fields["trade_status"] == ("CHECKOUT" if checkout else "TRADE_SUCCESS"))
+        require(matches(IDENTIFIER, fields["trade_no"]))
         require(matches(IDENTIFIER, fields["out_trade_no"]))
         return fields
 

@@ -1,5 +1,11 @@
 # Release notes
 
+## 1.1.2
+
+- Revalidate open hosted checkouts against the original trade, submitted invoice, current balance, payment method and request status. Update the gateway and set `EPAY_CHECKOUT_URL` to enable this check.
+- Bind new trades to their original credentials and support notification-only BSC profiles for planned credential rotation. Run the site migration and review the [upgrade steps](README.md#upgrade-and-protect-open-requests).
+- Test ERPNext 15 and 16 for payment changes, cancelled requests, testnet isolation, key rotation and duplicate notifications.
+
 ## 1.1.1
 
 - Let Frappe finish each successful checkout and notification transaction at the end of the request. The initial checkout redirects once within the same site to persist the quote before contacting the gateway to create a trade.

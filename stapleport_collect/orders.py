@@ -4,7 +4,7 @@ import secrets
 import erpnext
 import frappe
 
-from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, amount, matches, require
+from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, Rejected, amount, matches, require
 
 ORDER = "Stapleport Collect Order"
 GATEWAY = "Stapleport Collect"
@@ -13,8 +13,11 @@ V16 = erpnext.__version__.split(".")[0] == "16"
 PENDING_STATUS = "Requested" if V16 else "Initiated"
 
 
-def configured():
-    config = frappe.conf.get("stapleport_collect") or {}
+def configured(previous=None):
+    config = (frappe.conf.get("stapleport_collect") or {}) if previous is None else previous
+    require(isinstance(config, dict))
+    if previous is not None:
+        require("key" in config and config.get("network") == "bsc")
     site = frappe.conf.get("host_name")
     require(matches(ORIGIN, site))
     return Gateway(
@@ -55,6 +58,13 @@ def match(order, expected):
     require(all(order.get(key) == value for key, value in expected.items()))
 
 
+def check_gateway(order, gateway):
+    match(order, dict(network=gateway.network, merchant_id=gateway.pid,
+                      origin=gateway.origin, site_origin=frappe.conf.host_name))
+    if order.get("credential_tag"):
+        require(order.credential_tag == gateway.credential_tag(order.name))
+
+
 def payment_link(reference):
     require(frappe.session.user != "Guest" and isinstance(reference, str) and reference)
     gateway = configured()
@@ -70,18 +80,21 @@ def payment_link(reference):
     expected = terms(pr, gateway)
     token = frappe.db.get_value(ORDER, {"payment_request": pr.name}, "name", for_update=True)
     if token:
-        match(frappe.get_doc(ORDER, token, for_update=True), expected)
+        order = frappe.get_doc(ORDER, token, for_update=True)
+        match(order, expected)
+        check_gateway(order, gateway)
+        require(not order.payment_entry)
     else:
         token = secrets.token_hex(16)
+        expected["credential_tag"] = gateway.credential_tag(token)
         frappe.get_doc(dict(doctype=ORDER, order_id=token, **expected)).insert(ignore_permissions=True)
     return frappe.conf.host_name + ROUTE + "checkout?token=" + token
 
 
-def locked(token, gateway):
+def locked(token):
     require(matches(IDENTIFIER, token))
     order = frappe.get_doc(ORDER, token, for_update=True)
-    match(order, dict(network=gateway.network, merchant_id=gateway.pid,
-                      origin=gateway.origin, site_origin=frappe.conf.host_name))
+    require(order.name == token)
     return order
 
 
@@ -95,7 +108,8 @@ def pending(order, gateway):
 
 def checkout_url(token, quoted=False):
     gateway = configured()
-    order = locked(token, gateway)
+    order = locked(token)
+    check_gateway(order, gateway)
     pending(order, gateway)
     if not order.money:
         require(not quoted)
@@ -104,14 +118,44 @@ def checkout_url(token, quoted=False):
         return frappe.conf.host_name + ROUTE + "checkout?token=" + token + "&quoted=1"
     if not order.trade_no:
         trade, url = gateway.issue(order.name, order.money)
-        order.db_set(dict(trade_no=trade, checkout_url=url))
+        order.db_set(dict(trade_no=trade, checkout_url=url, credential_tag=gateway.credential_tag(order.name)))
     return order.checkout_url
 
 
-def settle(raw):
+def payable(raw):
     gateway = configured()
-    fields = gateway.authenticate(raw)
-    order = locked(fields["out_trade_no"], gateway)
+    fields = gateway.authenticate(raw, checkout=True)
+    order = locked(fields["out_trade_no"])
+    try:
+        check_gateway(order, gateway)
+        require(order.trade_no == fields["trade_no"] and order.money == fields["money"])
+        pending(order, gateway)
+    except Rejected:
+        return False
+    return True
+
+
+def notification(raw):
+    previous = frappe.conf.get("stapleport_collect_previous")
+    profiles = [None]
+    if isinstance(previous, list) and len(previous) <= 8:
+        profiles.extend(profile for profile in previous if isinstance(profile, dict))
+    order = None
+    for profile in profiles:
+        try:
+            gateway = configured(profile)
+            fields = gateway.authenticate(raw)
+            if order is None:
+                order = locked(fields["out_trade_no"])
+            check_gateway(order, gateway)
+            return gateway, fields, order
+        except Rejected:
+            continue
+    raise Rejected("Collect verification failed")
+
+
+def settle(raw):
+    gateway, fields, order = notification(raw)
     gateway.verify(fields, order.name, order.trade_no, order.money)
     if not order.payment_entry:
         pr = pending(order, gateway)

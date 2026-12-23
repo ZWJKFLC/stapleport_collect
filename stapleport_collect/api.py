@@ -2,7 +2,7 @@ import frappe
 from werkzeug.wrappers import Response
 
 from stapleport_collect.gateway import require
-from stapleport_collect.orders import ROUTE, checkout_url, settle
+from stapleport_collect.orders import ROUTE, checkout_url, payable, settle
 
 
 def reply(text, status=200):
@@ -43,3 +43,15 @@ def notify(**kwargs):
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 def receipt(**kwargs):
     return reply("Return to your invoice to check its balance. This page cannot confirm payment.")
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def preflight(**kwargs):
+    try:
+        request = frappe.request
+        require(request.path == ROUTE + "preflight" and not request.query_string)
+        require(request.method == "POST" and request.mimetype == "application/x-www-form-urlencoded")
+        require(request.headers.get("X-Collect-Checkout") == "1")
+        return reply("payable" if payable(request.get_data()) else "blocked")
+    except Exception as error:
+        return reply("fail", 400 if isinstance(error, ValueError) else 503)
