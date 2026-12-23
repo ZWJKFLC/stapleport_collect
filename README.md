@@ -64,7 +64,11 @@ The app registers **Stapleport Collect** as a Payment Gateway. Configure it on t
 
 ## Upgrade and protect open requests
 
-Back up the site, install the app update and run `bench --site store.example.org migrate` before reopening checkout. The migration adds a per-order credential tag. Existing trades remain linked to their original merchant, gateway, network and site. New trades also bind to the key that created them.
+Back up the site, install the app update and run `bench --site store.example.org migrate` before reopening checkout. Version 1.1.3 adds a quote revision to the order. The previous migration added a per-order credential tag. Existing trades remain linked to their original merchant, gateway, network and site. New trades also bind to the key that created them.
+
+Use [Collect EPay 0.1.2](https://github.com/ZWJKFLC/collect-downloads/releases/download/2026-12-23.2/stapleport-collect-epay-0.1.2.zip) or a compatible later gateway for automatic EUR repricing. Keep its original database. Forward the gateway's JSON error bodies unchanged, including HTTP 400. An older gateway can still handle current quotes, but a generic missing-order response cannot safely authorize a new exchange rate.
+
+If the site has saved a quote without a trade ID, it first queries the gateway using the original order ID. A matching issued trade keeps the original price. If the quote is still current, the app can repeat the same submission under the same order ID. A quote older than four UTC calendar days can only be replaced after the gateway explicitly confirms it has no record of that order. The buyer sees the new rate, invoice total and payment amount before continuing. When verification fails, or an expired quote has an unresolved reservation, checkout stops. Check both records before asking the customer to try the original link again. Never delete a reservation to change the rate.
 
 Upgrade the interactive gateway and set `EPAY_CHECKOUT_URL` as shown above. A signed POST lets the gateway recheck the request, invoice balance and payment method before offering payment. The endpoint returns plain text `payable` or `blocked` and cannot create a Payment Entry. A gateway without this feature can still process the original protocol, but an already opened gateway link can remain usable after cancellation. Test cancellation on the hosted page before going live. Previously copied addresses can still receive transfers.
 
@@ -78,6 +82,12 @@ From the app directory, run the offline protocol tests with Python 3.11 or later
 
 ```sh
 python3 -B -m unittest discover -s tests -v
+```
+
+For an optional loopback check, unpack the Collect EPay 0.1.2 ZIP and pass the path containing `gateway.js` to the test. Use Node.js 24 and Python 3.11 or later. A temporary gateway uses a local database and simulated payment responses. The test covers a missing order, a failed reservation, recovery with the same ID, a duplicate submission and a signed notification. No wallet or live credentials are required.
+
+```sh
+PYTHONPATH=. python3 -B tests/epay.py /path/to/Stapleport_EPay
 ```
 
 From the Bench directory, exercise the installed ERPNext Payment Request and Payments controller classes with simulated records and gateway responses. This test creates no accounting records.

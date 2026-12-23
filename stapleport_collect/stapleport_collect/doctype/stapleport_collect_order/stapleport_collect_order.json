@@ -4,7 +4,7 @@
   "module": "Stapleport Collect",
   "engine": "InnoDB",
   "creation": "2026-12-19 00:00:00",
-  "modified": "2026-12-23 00:00:00",
+  "modified": "2026-12-23 02:23:00",
   "owner": "Administrator",
   "modified_by": "Administrator",
   "permissions": [
@@ -119,6 +119,13 @@
       "in_list_view": 1
     },
     {
+      "fieldname": "quote_revision",
+      "fieldtype": "Data",
+      "label": "Quote Revision",
+      "read_only": 1,
+      "hidden": 1
+    },
+    {
       "fieldname": "trade_no",
       "fieldtype": "Data",
       "label": "Trade No",
@@ -165,6 +172,7 @@
     "rate",
     "rate_date",
     "money",
+    "quote_revision",
     "trade_no",
     "checkout_url",
     "payment_entry"

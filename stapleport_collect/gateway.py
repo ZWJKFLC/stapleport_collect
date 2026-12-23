@@ -45,6 +45,21 @@ class Quote:
     rate: str
     day: str
 
+    @classmethod
+    def eur(cls, total, rate, day):
+        require(matches(r"[0-9]{1,2}\.[0-9]{1,8}", rate) and Decimal(rate) > 0)
+        price = (Decimal(amount(total)) * Decimal(rate)).quantize(CENT, rounding=ROUND_CEILING)
+        return cls(amount(price), rate, day)
+
+    def current(self):
+        require(matches(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", self.day))
+        try:
+            age = datetime.now(timezone.utc).date() - date.fromisoformat(self.day)
+        except ValueError as error:
+            raise Rejected("Invalid quote date") from error
+        require(age.days >= 0)
+        return age.days <= 4
+
 
 @dataclass(frozen=True)
 class Gateway:
@@ -89,13 +104,15 @@ class Gateway:
                 body = urlencode(dict(fields, sign_type="MD5", sign=self.sign(fields)))
                 connection.request("POST", path, body, {"Content-Type": "application/x-www-form-urlencoded"})
             response = connection.getresponse()
-            require(response.status == 200)
+            lookup = path == "/api.php" and fields is not None and "trade_no" not in fields
+            require(response.status == 200 or (lookup and response.status == 400))
             raw = response.read(16385)
             require(len(raw) <= 16384)
             data = json.loads(raw, object_pairs_hook=unique)
             require(isinstance(data, dict))
             if fields is not None:
-                require(type(data.get("code")) is int and data["code"] == 1)
+                require(type(data.get("code")) is int)
+                require(data["code"] == (1 if response.status == 200 else -1))
             return data
         finally:
             connection.close()
@@ -106,17 +123,31 @@ class Gateway:
             return Quote(original, "1", "")
         require(currency == "EUR")
         fx = self.request("/fx/eur")
-        require(fx.get("currency") == "EUR" and matches(r"[0-9]{1,2}\.[0-9]{1,8}", fx.get("usd")))
-        require(matches(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", fx.get("date")))
-        age = datetime.now(timezone.utc).date() - date.fromisoformat(fx["date"])
-        rate = Decimal(fx["usd"])
-        require(0 <= age.days <= 4 and rate > 0)
-        price = (Decimal(original) * rate).quantize(CENT, rounding=ROUND_CEILING)
-        return Quote(amount(price), fx["usd"], fx["date"])
+        require(fx.get("currency") == "EUR")
+        quote = Quote.eur(original, fx.get("usd"), fx.get("date"))
+        require(quote.current())
+        return quote
 
     def terms(self, order, money):
         require(matches(IDENTIFIER, order) and amount(money) == money)
         return dict(pid=self.pid, type=self.asset, out_trade_no=order, name=TITLE, money=money)
+
+    def lookup(self, order, money, *, current):
+        expected = self.terms(order, money)
+        data = self.request("/api.php", dict(act="order", pid=self.pid, out_trade_no=order))
+        require(type(data.get("code")) is int)
+        if data["code"] == -1:
+            missing = dict(code=-1, msg="Order not found")
+            if current and data == missing:
+                return None
+            missing.update(collect_status="not_found", out_trade_no=order, pid=int(self.pid))
+            creating = dict(missing, msg="Order creation unresolved", collect_status="creating")
+            require(type(data.get("pid")) is int and (data == missing or (current and data == creating)))
+            return None
+        expected.update(code=1, pid=int(self.pid), network=self.network, currency=self.asset.upper())
+        require(all(type(data.get(k)) is type(v) and data[k] == v for k, v in expected.items()))
+        require(matches(IDENTIFIER, data.get("trade_no")))
+        return data["trade_no"]
 
     def issue(self, order, money):
         fields = self.terms(order, money)

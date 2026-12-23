@@ -1,8 +1,9 @@
 import frappe
+from markupsafe import escape
 from werkzeug.wrappers import Response
 
-from stapleport_collect.gateway import require
-from stapleport_collect.orders import ROUTE, checkout_url, payable, settle
+from stapleport_collect.gateway import IDENTIFIER, matches, require
+from stapleport_collect.orders import ROUTE, RevisedQuote, checkout_url, payable, settle
 
 
 def reply(text, status=200):
@@ -13,14 +14,38 @@ def reply(text, status=200):
     })
 
 
+def review(revised):
+    quote = revised.quote
+    mode = "Test payment only. The invoice will remain unpaid." if revised.asset == "USDSP" else "BNB Smart Chain"
+    response = reply(
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        '<title>Review the new exchange rate</title><h1>Review the new exchange rate</h1>'
+        '<p>The previous quote expired. Check the new amount before continuing.</p>'
+        f'<p>Invoice total: EUR {escape(revised.total)}</p>'
+        f'<p>1 EUR = {escape(quote.rate)} USD on {escape(quote.day)}.</p>'
+        f'<p>New amount: {escape(quote.money)} {escape(revised.asset)}. {mode}</p>'
+        f'<a href="{escape(revised.url)}">Continue with the new amount</a></html>'
+    )
+    response.mimetype = "text/html"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+
 @frappe.whitelist(allow_guest=True, methods=["GET"])
-def checkout(token=None, quoted=None):
+def checkout(token=None, quoted=None, approval=None):
     try:
         require(frappe.request.path == ROUTE + "checkout")
         require(frappe.request.args.getlist("token") == [token])
         require(frappe.request.args.getlist("quoted") in ([], ["1"]))
-        response = reply("", 303)
-        response.headers["Location"] = checkout_url(token, quoted=quoted is not None)
+        approvals = frappe.request.args.getlist("approval")
+        require(not approvals and approval is None or
+                approvals == [approval] and quoted == "1" and matches(IDENTIFIER, approval))
+        result = checkout_url(token, quoted=quoted is not None, approval=approval)
+        if isinstance(result, RevisedQuote):
+            response = review(result)
+        else:
+            response = reply("", 303)
+            response.headers["Location"] = result
         frappe.local.flags.commit = True
         return response
     except Exception:

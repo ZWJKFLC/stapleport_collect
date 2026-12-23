@@ -1,5 +1,11 @@
 # Release notes
 
+## 1.1.3
+
+- Check for an existing gateway trade before a retry. Preserve the amount and order ID after an interrupted submission.
+- Refresh an expired EUR quote only when the gateway confirms there is no reservation. Let the customer review the new amount before continuing. Keep unresolved or conflicting records for reconciliation.
+- Run the [site migration and gateway upgrade](README.md#upgrade-and-protect-open-requests) before resuming checkout. The optional loopback test exercises Collect EPay 0.1.2 without sending funds.
+
 ## 1.1.2
 
 - Revalidate open hosted checkouts against the original trade, submitted invoice, current balance, payment method and request status. Update the gateway and set `EPAY_CHECKOUT_URL` to enable this check.

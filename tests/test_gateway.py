@@ -73,6 +73,53 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(Rejected):
                 self.gateway.quote("EUR", "1")
 
+    def test_saved_quotes_age_in_utc(self):
+        today = datetime.now(timezone.utc).date()
+        for days in (0, 4, 5, 8):
+            date_string = str(today - timedelta(days=days))
+            quote = Quote.eur("0.99", "1.07000001", date_string)
+            self.assertEqual(quote.money, "1.06")
+            self.assertEqual(quote.current(), days <= 4)
+        for invalid in (None, "", "2026-02-31", str(today + timedelta(days=1))):
+            with self.assertRaises(Rejected):
+                Quote.eur("0.99", "1.07", invalid).current()
+
+    def test_lookup_by_external_id_requires_explicit_absence_to_reprice(self):
+        self.response.status = 400
+        absent = dict(code=-1, msg="Order not found", collect_status="not_found",
+                      pid=403, out_trade_no=self.order)
+        self.respond(absent)
+        self.assertIsNone(self.gateway.lookup(self.order, "1.06", current=False))
+        method, path, body, _ = self.connection.request.call_args.args
+        self.assertEqual((method, path), ("POST", "/api.php"))
+        fields = {key: values[0] for key, values in parse_qs(body).items()}
+        self.assertEqual(fields["out_trade_no"], self.order)
+        self.assertEqual(fields["sign"], self.gateway.sign(fields))
+        self.assertNotIn("trade_no", fields)
+        creating = dict(absent, msg="Order creation unresolved", collect_status="creating")
+        self.respond(creating)
+        self.assertIsNone(self.gateway.lookup(self.order, "1.06", current=True))
+        for changed in (dict(code=-1, msg="Order not found"), dict(absent, pid=404),
+                        dict(absent, out_trade_no="d" * 32), creating,
+                        dict(absent, trade_no=self.trade), dict(absent, code=1), dict(absent, pid="403")):
+            self.respond(changed)
+            with self.assertRaises(Rejected):
+                self.gateway.lookup(self.order, "1.06", current=False)
+        self.respond(absent)
+        for code in (200, 403, 404, 503):
+            self.response.status = code
+            with self.assertRaises(Rejected):
+                self.gateway.lookup(self.order, "1.06", current=True)
+
+    def test_lookup_existing_trade_verifies_original_terms(self):
+        self.respond(self.result)
+        self.assertEqual(self.gateway.lookup(self.order, "1.06", current=False), self.trade)
+        for key, value in dict(pid="403", trade_no=None, out_trade_no="e" * 32, money="1.07",
+                               type="usdsp", currency="USDSP", network="sp-testnet", name="changed").items():
+            self.respond(dict(self.result, **{key: value}))
+            with self.assertRaises(Rejected):
+                self.gateway.lookup(self.order, "1.06", current=False)
+
     def test_wire_signature(self):
         payload = dict(a="0", empty="", z="two words", sign_type="MD5", sign="discard")
         expected = hashlib.md5(("a=0&z=two words" + self.gateway.key).encode()).hexdigest()

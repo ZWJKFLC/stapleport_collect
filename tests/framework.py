@@ -1,7 +1,7 @@
 import os
 import secrets
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
@@ -62,6 +62,9 @@ class FrameworkTests(unittest.TestCase):
         self.trade = "b" * 32
         self.url = self.config["origin"] + "/pay/" + "c" * 32
         self.status = 1
+        self.fx = "1.07"
+        self.issue_amount = "1.06"
+        self.lookup_result = None
         self.transport = self.enterContext(patch.object(
             Gateway, "request", autospec=True, side_effect=lambda _, *args: self.send(*args),
         ))
@@ -101,12 +104,20 @@ class FrameworkTests(unittest.TestCase):
 
     def send(self, path, fields=None):
         if path == "/fx/eur":
-            return dict(date=str(datetime.now(timezone.utc).date()), usd="1.07", currency="EUR")
+            return dict(date=str(datetime.now(timezone.utc).date()), usd=self.fx, currency="EUR")
         if path == "/mapi.php":
-            self.assertEqual(fields["money"], "1.06")
+            self.assertEqual(fields["money"], self.issue_amount)
             return dict(code=1, trade_no=self.trade, payurl=self.url)
         self.assertEqual(path, "/api.php")
-        return dict(self.original_gateway.terms(self.order.name, "1.06"), pid=403, trade_no=self.trade,
+        if "trade_no" not in fields:
+            self.assertEqual(fields, dict(act="order", pid="403", out_trade_no=self.order.name))
+            if isinstance(self.lookup_result, Exception):
+                raise self.lookup_result
+            if self.lookup_result is not None:
+                return self.lookup_result
+            return dict(code=-1, msg="Order not found", collect_status="not_found",
+                        pid=403, out_trade_no=self.order.name)
+        return dict(self.original_gateway.terms(self.order.name, self.issue_amount), pid=403, trade_no=self.trade,
                     status=self.status, network="bsc", currency="USDT", collect_status="paid")
 
     def get(self, method, query):
@@ -120,7 +131,7 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(frappe.local.flags.commit, method != api.receipt and result.status_code < 400)
             return result
 
-    def start(self, fail_first=False):
+    def price(self):
         if V16:
             self.pr._action = "submit"
             self.pr.mute_email = 1
@@ -145,6 +156,10 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.location, self.site + ROUTE + "checkout?" + quoted)
         self.assertEqual(self.transport.call_count, 1)
+        return query, quoted
+
+    def start(self, fail_first=False):
+        query, quoted = self.price()
         if fail_first:
             self.db.rollback.reset_mock()
             with patch.object(Gateway, "issue", side_effect=TimeoutError):
@@ -155,7 +170,7 @@ class FrameworkTests(unittest.TestCase):
             response = self.get(api.checkout, request)
             self.assertEqual(response.status_code, 303)
             self.assertEqual(response.location, self.url)
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 4 if fail_first else 3)
         gateway = configured()
         self.original_gateway = gateway
         fields = dict(gateway.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
@@ -196,7 +211,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(self.check(check, content_type="text/plain").status_code, 400)
         self.assertEqual(self.check(self.signed_check(trade_no="d" * 32)).data, b"blocked")
         self.assertEqual(self.check(self.signed_check(money="1.07")).data, b"blocked")
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 3)
         self.pr.create_payment_entry.assert_not_called()
         self.assertEqual(self.get(api.notify, notification).data, b"success")
         self.assertEqual(self.check(check).data, b"blocked")
@@ -214,7 +229,7 @@ class FrameworkTests(unittest.TestCase):
         cross_network = urlencode(dict(fields, sign_type="MD5", sign=live.sign(fields)))
         self.assertEqual(self.get(api.notify, cross_network).data, b"fail")
         self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 3)
         self.pr.create_payment_entry.assert_not_called()
 
     def test_stale_hosted_page_and_other_channels_are_blocked(self):
@@ -246,7 +261,7 @@ class FrameworkTests(unittest.TestCase):
         frappe.conf.stapleport_collect_previous = [profile]
         self.assertEqual(self.check(check).status_code, 400)
         self.assertEqual(self.get(api.checkout, "token=" + self.order.name).status_code, 503)
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 3)
         self.status = 0
         self.assertEqual(self.get(api.notify, query).data, b"fail")
         self.pr.create_payment_entry.assert_not_called()
@@ -264,7 +279,7 @@ class FrameworkTests(unittest.TestCase):
         fields = dict(old.terms(self.order.name, "1.06"), trade_no=self.trade, trade_status="TRADE_SUCCESS")
         invalid = urlencode(dict(fields, sign_type="MD5", sign=old.sign(fields)))
         self.assertEqual(self.get(api.notify, invalid).data, b"fail")
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 3)
         self.assertEqual(self.get(api.notify, query).data, b"success")
         self.pr.create_payment_entry.assert_called_once()
 
@@ -300,6 +315,109 @@ class FrameworkTests(unittest.TestCase):
     def test_issue_timeout_reuses_locked_quote(self):
         self.start(fail_first=True)
 
+    def expire(self):
+        self.order.rate_date = str(datetime.now(timezone.utc).date() - timedelta(days=8))
+        self.transport.reset_mock()
+
+    def test_expired_quote_requires_new_customer_approval(self):
+        query, quoted = self.price()
+        self.expire()
+        self.fx = "1.11"
+        self.issue_amount = "1.10"
+        response = self.get(api.checkout, quoted)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(response.mimetype, "text/html")
+        self.assertIn(b"1.10 USDT", response.data)
+        self.assertIn(b"1 EUR = 1.11 USD", response.data)
+        self.assertIn(b"EUR 0.99", response.data)
+        self.assertIn(self.order.quote_revision.encode(), response.data)
+        self.assertFalse(self.order.trade_no)
+        self.assertEqual([call.args[1] for call in self.transport.call_args_list], ["/api.php", "/fx/eur"])
+        confirm = quoted + "&approval=" + self.order.quote_revision
+        for request in (query, quoted, quoted + "&approval=" + "f" * 32):
+            self.assertEqual(self.get(api.checkout, request).status_code, 200)
+        self.assertEqual(self.get(api.checkout, confirm + "&approval=" + "f" * 32).status_code, 503)
+        self.assertFalse(self.order.trade_no)
+        self.assertEqual(self.get(api.checkout, confirm).location, self.url)
+        self.assertEqual(self.order.money, "1.10")
+        self.assertEqual(self.order.trade_no, self.trade)
+        self.expire()
+        self.assertEqual(self.get(api.checkout, query).location, self.url)
+        self.transport.assert_not_called()
+        gateway = configured()
+        self.original_gateway = gateway
+        for money, expected in [("1.06", b"fail"), ("1.10", b"success"), ("1.10", b"success")]:
+            fields = dict(gateway.terms(self.order.name, money), trade_no=self.trade, trade_status="TRADE_SUCCESS")
+            event = urlencode(dict(fields, sign_type="MD5", sign=gateway.sign(fields)))
+            self.assertEqual(self.get(api.notify, event).data, expected)
+        self.assertEqual(self.order.total, "0.99")
+        self.assertEqual(self.order.payment_entry, "PE-1")
+        self.pr.create_payment_entry.assert_called_once()
+
+    def test_old_approval_cannot_authorize_another_quote(self):
+        self.config["network"] = "sp-testnet"
+        query, quoted = self.price()
+        self.expire()
+        response = self.get(api.checkout, query)
+        self.assertIn(b"Test payment only", response.data)
+        self.assertIn(b"1.06 USDSP", response.data)
+        revision = self.order.quote_revision
+        self.expire()
+        self.fx = "1.12"
+        response = self.get(api.checkout, quoted + "&approval=" + revision)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(self.order.quote_revision, revision)
+        self.assertFalse(self.order.trade_no)
+        self.assertIn(b"1.11 USDSP", response.data)
+        self.pr.payment_gateway = "Other"
+        self.assertEqual(self.get(api.checkout, quoted + "&approval=" + self.order.quote_revision).status_code, 503)
+        self.assertFalse(self.order.trade_no)
+        self.pr.create_payment_entry.assert_not_called()
+
+    def test_unknown_trade_after_timeout_is_never_repriced(self):
+        query, quoted = self.price()
+        self.expire()
+        previous = self.order.rate_date
+        for result in [TimeoutError(), dict(code=-1, msg="Order not found"),
+                       dict(code=-1, msg="Order not found", pid=403, out_trade_no=self.order.name,
+                            collect_status="creating")]:
+            self.lookup_result = result
+            self.assertEqual(self.get(api.checkout, quoted).status_code, 503)
+            self.assertFalse(self.order.trade_no)
+            self.assertEqual(self.order.rate_date, previous)
+        self.assertEqual([call.args[1] for call in self.transport.call_args_list], ["/api.php"] * 3)
+        self.lookup_result = dict(configured().terms(self.order.name, "1.06"), code=1, pid=403,
+                                  trade_no=self.trade, network="bsc", currency="USDT",
+                                  status=0, collect_status="pending")
+        self.assertEqual(self.get(api.checkout, query).location, self.url)
+        self.assertEqual(self.order.trade_no, self.trade)
+        self.assertEqual(self.order.rate_date, previous)
+        self.assertEqual(self.order.money, "1.06")
+        self.pr.create_payment_entry.assert_not_called()
+
+    def test_recovered_trade_must_match_checkout(self):
+        query, _ = self.price()
+        self.expire()
+        self.lookup_result = dict(configured().terms(self.order.name, "1.06"), code=1, pid=403,
+                                  trade_no="f" * 32, network="bsc", currency="USDT",
+                                  status=0, collect_status="pending")
+        self.assertEqual(self.get(api.checkout, query).status_code, 503)
+        self.assertFalse(self.order.trade_no)
+        self.assertFalse(self.order.checkout_url)
+
+    def test_legacy_gateway_keeps_an_unexpired_quote(self):
+        self.lookup_result = dict(code=-1, msg="Order not found")
+        self.start()
+
+    def test_saved_quote_corruption_never_issues(self):
+        query, _ = self.price()
+        self.transport.reset_mock()
+        self.order.money = "1.07"
+        self.assertEqual(self.get(api.checkout, query).status_code, 503)
+        self.transport.assert_not_called()
+
     def test_verified_payment_and_replay(self):
         query = self.start()
         self.assertEqual(self.get(api.receipt, query).status_code, 200)
@@ -324,7 +442,7 @@ class FrameworkTests(unittest.TestCase):
         self.config["network"] = "sp-testnet"
         query = self.start()
         self.assertEqual(self.get(api.notify, query).data, b"fail")
-        self.assertEqual(self.transport.call_count, 2)
+        self.assertEqual(self.transport.call_count, 3)
         self.pr.create_payment_entry.assert_not_called()
 
     def test_non_pending_requests_refused(self):

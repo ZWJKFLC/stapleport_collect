@@ -1,10 +1,11 @@
 import os
 import secrets
+from dataclasses import dataclass
 
 import erpnext
 import frappe
 
-from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, Rejected, amount, matches, require
+from stapleport_collect.gateway import IDENTIFIER, ORIGIN, Gateway, Quote, Rejected, amount, matches, require
 
 ORDER = "Stapleport Collect Order"
 GATEWAY = "Stapleport Collect"
@@ -106,7 +107,15 @@ def pending(order, gateway):
     return pr
 
 
-def checkout_url(token, quoted=False):
+@dataclass(frozen=True)
+class RevisedQuote:
+    total: str
+    quote: Quote
+    asset: str
+    url: str
+
+
+def checkout_url(token, quoted=False, approval=None):
     gateway = configured()
     order = locked(token)
     check_gateway(order, gateway)
@@ -116,9 +125,30 @@ def checkout_url(token, quoted=False):
         quote = gateway.quote(order.currency, order.total)
         order.db_set(dict(money=quote.money, rate=quote.rate, rate_date=quote.day))
         return frappe.conf.host_name + ROUTE + "checkout?token=" + token + "&quoted=1"
-    if not order.trade_no:
-        trade, url = gateway.issue(order.name, order.money)
-        order.db_set(dict(trade_no=trade, checkout_url=url, credential_tag=gateway.credential_tag(order.name)))
+    if order.trade_no:
+        return order.checkout_url
+    current = True
+    if order.currency == "EUR":
+        quote = Quote.eur(order.total, order.rate, order.rate_date)
+        require(quote.money == order.money)
+        current = quote.current()
+    else:
+        require(order.money == order.total)
+    existing = gateway.lookup(order.name, order.money, current=current)
+    if not existing and order.currency == "EUR":
+        if not current:
+            quote = gateway.quote(order.currency, order.total)
+            order.db_set(dict(money=quote.money, rate=quote.rate, rate_date=quote.day,
+                              quote_revision=secrets.token_hex(16)))
+        require(quote.current())
+        revision = order.get("quote_revision")
+        if revision and approval != revision:
+            require(matches(IDENTIFIER, revision))
+            url = frappe.conf.host_name + ROUTE + "checkout?token=" + token + "&quoted=1&approval=" + revision
+            return RevisedQuote(order.total, quote, gateway.asset.upper(), url)
+    trade, url = gateway.issue(order.name, order.money)
+    require(not existing or existing == trade)
+    order.db_set(dict(trade_no=trade, checkout_url=url, credential_tag=gateway.credential_tag(order.name)))
     return order.checkout_url
 
 
